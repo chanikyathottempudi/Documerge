@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Poster Template</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode/1.5.3/qrcode.min.js"></script>
+</head>
+<body>
+<div id="posterArea"></div>
+<script>
+let isGenerating = false;
+window.parent.postMessage({ type: 'POSTER_READY' }, '*');
+window.addEventListener('load', () => { window.parent.postMessage({ type: 'POSTER_READY' }, '*'); });
+
+function getValidImages(p){
+  let raw = (p.images && p.images.length > 0) ? p.images : (p.image ? [p.image] : []);
+  let seen = new Set();
+  let imgs = [];
+  raw.forEach(src => {
+    if (!src || typeof src !== "string") return;
+    if (src.trim().length < 10) return;
+    let key = String(src).split('?')[0].toLowerCase();
+    if (!seen.has(key)) { seen.add(key); imgs.push(src); }
+  });
+  return imgs;
+}
+
+function loadImage(src){
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+    setTimeout(() => resolve(img.complete && img.naturalWidth > 0 ? img : null), 8000);
+  });
+}
+
+// Crop like object-fit:cover, but on original pixels. No screenshot, no blur.
+// Returns a canvas cropped to exact target aspect, full resolution.
+function coverCrop(img, targetW, targetH){
+  const srcRatio = img.naturalWidth / img.naturalHeight;
+  const targetRatio = targetW / targetH;
+  let sw, sh, sx, sy;
+  if (srcRatio > targetRatio) {
+    sh = img.naturalHeight;
+    sw = sh * targetRatio;
+    sx = (img.naturalWidth - sw) / 2;
+    sy = 0;
+  } else {
+    sw = img.naturalWidth;
+    sh = sw / targetRatio;
+    sx = 0;
+    sy = (img.naturalHeight - sh) / 2;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(img.naturalWidth, 1200);
+  canvas.height = Math.round(canvas.width / targetRatio);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+async function makeQR(text){
+  try {
+    return await QRCode.toDataURL(text, { width: 200, margin: 1 });
+  } catch { return null; }
+}
+
+window.addEventListener('message', async (e) => {
+  if (e.data?.type !== 'GENERATE_POSTER') return;
+  if (isGenerating) return;
+  isGenerating = true;
+  try {
+    const posts = e.data.posts || [];
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait', compress: true });
+
+    for (let i = 0; i < posts.length; i++) {
+      const p = posts[i];
+      const imgs = getValidImages(p);
+      const title = String(p.title || "");
+      const desc = String(p.description || "").replace(/<[^>]*>/g, "");
+      const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+      if (i > 0) pdf.addPage('a4', 'portrait');
+
+      // Page: 595 x 842 pt, margin 50 left/right, 18 top
+      const LEFT = 50, RIGHT = 545, WIDTH = 495;
+
+      // Brand
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(16);
+      pdf.setTextColor(43, 87, 151);
+      pdf.text('ippomani.com', LEFT, 36);
+
+      // QR - direct, sharp vector-like image, not screenshot
+      if (p.shareurl) {
+        const qr = await makeQR(p.shareurl);
+        if (qr) {
+          pdf.addImage(qr, 'PNG', 460, 10, 65, 65);
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(5);
+          pdf.setTextColor(85, 85, 85);
+          pdf.text('SCAN FOR FULL REPORT', 460, 82, { align: 'left' });
+        }
+      }
+
+      // Line
+      pdf.setDrawColor(43, 87, 151);
+      pdf.setLineWidth(1.5);
+      pdf.line(LEFT, 92, 418, 92);
+
+      // Title - bigger when no image, to cover space
+      const hasImg = imgs.length > 0;
+      pdf.setFont('times', 'bold');
+      pdf.setFontSize(hasImg ? 20 : 32);
+      pdf.setTextColor(0, 0, 0);
+      const titleLines = pdf.splitTextToSize(title, hasImg ? 400 : WIDTH);
+      let y = 120;
+      pdf.text(titleLines, LEFT, y);
+      y += titleLines.length * (hasImg ? 24 : 36) + 8;
+
+      // Byline
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(hasImg ? 7 : 11);
+      pdf.setTextColor(102, 102, 102);
+      pdf.text(`By ${p.domain || 'ippomani.com'}   ${dateStr}`, LEFT, y);
+      y += hasImg ? 22 : 30;
+
+      // IMAGES - Direct original pixels, NOT html2canvas screenshot
+      // This is why form preview is clear and old poster was blurry.
+      // Form uses <img src="original">, old poster used screenshot of <img>. Now poster also uses original.
+      if (imgs.length === 1) {
+        const img = await loadImage(imgs[0]);
+        if (img) {
+          const cropped = coverCrop(img, 495, 320);
+          pdf.addImage(cropped.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT, y, WIDTH, 320);
+          y += 320 + 15;
+        }
+      } else if (imgs.length >= 2) {
+        // 2 images: same as form preview - side by side, landscape, equal size
+        const img1 = await loadImage(imgs[0]);
+        const img2 = await loadImage(imgs[1]);
+        const boxW = 244, boxH = 190, gap = 7;
+        if (img1) {
+          const c1 = coverCrop(img1, boxW, boxH);
+          pdf.addImage(c1.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT, y, boxW, boxH);
+        }
+        if (img2) {
+          const c2 = coverCrop(img2, boxW, boxH);
+          pdf.addImage(c2.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT + boxW + gap, y, boxW, boxH);
+        }
+        // If 3 or 4 images, add second row
+        if (imgs.length >= 3) {
+          const img3 = await loadImage(imgs[2]);
+          const img4 = imgs.length >= 4 ? await loadImage(imgs[3]) : null;
+          const y2 = y + boxH + 6;
+          if (img3) {
+            const c3 = coverCrop(img3, boxW, boxH);
+            pdf.addImage(c3.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT, y2, boxW, boxH);
+          }
+          if (img4) {
+            const c4 = coverCrop(img4, boxW, boxH);
+            pdf.addImage(c4.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT + boxW + gap, y2, boxW, boxH);
+          }
+          y = y2 + boxH + 15;
+        } else {
+          y += boxH + 15;
+        }
+      } else {
+        // No image - no gap, description comes directly after title
+        y += 12;
+      }
+
+      // Description - real PDF text, sharp at any zoom, not a screenshot
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(hasImg ? 12 : 16);
+      pdf.setTextColor(51, 51, 51);
+      const descLines = pdf.splitTextToSize(desc, WIDTH);
+      pdf.text(descLines, LEFT, y, { lineHeightFactor: 1.6 });
+      y += descLines.length * (hasImg ? 19 : 26) + 20;
+
+      // Meta
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(11);
+      pdf.setTextColor(0, 0, 0);
+      pdf.text('CATEGORY : ', LEFT, y);
+      pdf.setFont('helvetica', 'normal');
+      pdf.text(String(p.categoryname || 'others'), LEFT + 78, y);
+      y += 20;
+      pdf.setFont('helvetica', 'bold');
+      pdf.text('ID : ', LEFT, y);
+      pdf.setFont('helvetica', 'normal');
+      pdf.text(String(p.id || ''), LEFT + 28, y);
+      y += 20;
+      pdf.setFont('helvetica', 'bold');
+      pdf.text('LINK : ', LEFT, y);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setTextColor(13, 71, 161);
+      const linkLines = pdf.splitTextToSize(String(p.shareurl || ''), WIDTH - 42);
+      pdf.text(linkLines, LEFT + 42, y);
+    }
+
+    // Save with fixed name, no (42) duplicate, no file:// open error
+    pdf.save('poster.pdf');
+    window.parent.postMessage({ type: 'POSTER_DONE' }, '*');
+  } catch (err) {
+    window.parent.postMessage({ type: 'POSTER_DONE' }, '*');
+  } finally {
+    isGenerating = false;
+  }
+});
+</script>
+</body>
+</html>
