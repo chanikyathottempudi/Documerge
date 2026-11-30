@@ -21,7 +21,9 @@ storageConn.on('error', (e) => console.log("STORAGE DB Error:", e.message));
 const Post = sourceConn.model('Post', new mongoose.Schema({}, { collection: 'posts', strict: false }));
 
 function extractId(s) {
-  s = String(s).trim();
+  s = String(s || "").trim();
+  try { s = decodeURIComponent(s); } catch {}
+  try { s = decodeURIComponent(s); } catch {}
   const m1 = s.match(/feed-detail\/([a-f0-9]{20,24})/i);
   if (m1) return m1[1];
   const m2 = s.match(/([a-f0-9]{24})/);
@@ -83,11 +85,12 @@ app.get('/api/pdf-proxy', async (req, res) => {
   } catch (e) { res.status(500).send(e.message); }
 });
 
-app.get('/api/post/:id', async (req, res) => {
-  const id = extractId(req.params.id);
+// Support both ID and full URL
+async function handlePost(rawInput, res) {
+  const id = extractId(rawInput);
   let db = null; try { db = await Post.findById(id).lean(); } catch { }
   if (!db) try { db = await Post.findOne({ _id: id }).lean(); } catch { }
-  if (!db) return res.status(404).json({ error: "Not found" });
+  if (!db) return res.status(404).json({ error: "Not found", triedId: id, received: String(rawInput) });
   const m = getMedia(db);
   res.setHeader('Cache-Control', 'no-cache');
   res.json({
@@ -101,6 +104,23 @@ app.get('/api/post/:id', async (req, res) => {
       ...m
     }
   });
+}
+
+// Query param: /api/post?url=... or /api/post?id=...
+app.get('/api/post', async (req, res) => {
+  const raw = req.query.url || req.query.id || "";
+  return handlePost(raw, res);
+});
+
+// Full URL: /api/post/https://...
+app.get('/api/post/*', async (req, res) => {
+  const raw = req.params[0] || "";
+  return handlePost(raw, res);
+});
+
+// Only ID: /api/post/6b0c40d04aaa...
+app.get('/api/post/:id', async (req, res) => {
+  return handlePost(req.params.id, res);
 });
 
 app.listen(PORT, () => console.log(`Backend READY on port ${PORT}`));

@@ -26,6 +26,26 @@ function getValidImages(p){
   return imgs;
 }
 
+// Check if text contains Tamil characters - Unicode range 0B80-0BFF
+function hasTamil(text){
+  return /[\u0B80-\u0BFF]/.test(String(text || ""));
+}
+
+// Extract website name from shareurl. Removes www, path, query.
+function getSiteName(shareurl, fallback){
+  const raw = String(shareurl || fallback || "").trim();
+  if (!raw) return "ippomani.com";
+  try {
+    const withProtocol = raw.startsWith("http") ? raw : "https://" + raw;
+    const host = new URL(withProtocol).hostname.toLowerCase();
+    return host.replace(/^www\./, "");
+  } catch {
+    const cleaned = raw.replace(/^https?:\/\//i, "").replace(/^www\./i, "");
+    const host = cleaned.split("/")[0].split("?")[0].split(":")[0];
+    return host || "ippomani.com";
+  }
+}
+
 function loadImage(src){
   return new Promise((resolve) => {
     const img = new Image();
@@ -70,6 +90,48 @@ async function makeQR(text){
   } catch { return null; }
 }
 
+async function fetchFontBase64(url){
+  const res = await fetch(url);
+  const buf = await res.arrayBuffer();
+  let binary = "";
+  const bytes = new Uint8Array(buf);
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+// Load Inter + Noto Sans Tamil and embed into jsPDF - Same as website
+async function loadFonts(pdf){
+  let inter = false, tamil = false;
+  try {
+    const regular = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-400-normal.ttf");
+    const bold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-700-normal.ttf");
+    const extraBold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-800-normal.ttf");
+    pdf.addFileToVFS("Inter-Regular.ttf", regular);
+    pdf.addFileToVFS("Inter-Bold.ttf", bold);
+    pdf.addFileToVFS("Inter-ExtraBold.ttf", extraBold);
+    pdf.addFont("Inter-Regular.ttf", "Inter", "normal");
+    pdf.addFont("Inter-Bold.ttf", "Inter", "bold");
+    pdf.addFont("Inter-ExtraBold.ttf", "Inter", "extrabold");
+    inter = true;
+  } catch {}
+  try {
+    const tamilRegular = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-tamil@latest/tamil-400-normal.ttf");
+    const tamilBold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-tamil@latest/tamil-700-normal.ttf");
+    const tamilExtraBold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-tamil@latest/tamil-800-normal.ttf");
+    pdf.addFileToVFS("NotoTamil-Regular.ttf", tamilRegular);
+    pdf.addFileToVFS("NotoTamil-Bold.ttf", tamilBold);
+    pdf.addFileToVFS("NotoTamil-ExtraBold.ttf", tamilExtraBold);
+    pdf.addFont("NotoTamil-Regular.ttf", "NotoTamil", "normal");
+    pdf.addFont("NotoTamil-Bold.ttf", "NotoTamil", "bold");
+    pdf.addFont("NotoTamil-ExtraBold.ttf", "NotoTamil", "extrabold");
+    tamil = true;
+  } catch {}
+  return { inter, tamil };
+}
+
 window.addEventListener('message', async (e) => {
   if (e.data?.type !== 'GENERATE_POSTER') return;
   if (isGenerating) return;
@@ -78,6 +140,13 @@ window.addEventListener('message', async (e) => {
     const posts = e.data.posts || [];
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait', compress: true });
+    const loaded = await loadFonts(pdf);
+    const pickFont = (text) => {
+      if (hasTamil(text) && loaded.tamil) return "NotoTamil";
+      if (loaded.inter) return "Inter";
+      return "helvetica";
+    };
+    const metaFont = loaded.inter ? "Inter" : "helvetica";
 
     for (let i = 0; i < posts.length; i++) {
       const p = posts[i];
@@ -85,23 +154,24 @@ window.addEventListener('message', async (e) => {
       const title = String(p.title || "");
       const desc = String(p.description || "").replace(/<[^>]*>/g, "");
       const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+      const siteName = getSiteName(p.shareurl, p.siteName || p.domain || p.author);
       if (i > 0) pdf.addPage('a4', 'portrait');
 
       // Page: 595 x 842 pt, margin 50 left/right, 18 top
       const LEFT = 50, RIGHT = 545, WIDTH = 495;
 
-      // Brand
-      pdf.setFont('helvetica', 'bold');
+      // Brand - Dynamic website name - Inter Bold
+      pdf.setFont(metaFont, 'bold');
       pdf.setFontSize(16);
       pdf.setTextColor(43, 87, 151);
-      pdf.text('ippomani.com', LEFT, 36);
+      pdf.text(siteName, LEFT, 36);
 
       // QR - direct, sharp vector-like image, not screenshot
       if (p.shareurl) {
         const qr = await makeQR(p.shareurl);
         if (qr) {
           pdf.addImage(qr, 'PNG', 460, 10, 65, 65);
-          pdf.setFont('helvetica', 'normal');
+          pdf.setFont(metaFont, 'normal');
           pdf.setFontSize(5);
           pdf.setTextColor(85, 85, 85);
           pdf.text('SCAN FOR FULL REPORT', 460, 82, { align: 'left' });
@@ -113,9 +183,10 @@ window.addEventListener('message', async (e) => {
       pdf.setLineWidth(1.5);
       pdf.line(LEFT, 92, 418, 92);
 
-      // Title - bigger when no image, to cover space
+      // Title - Tamil ? Noto Sans Tamil ExtraBold : Inter ExtraBold - Same as website
       const hasImg = imgs.length > 0;
-      pdf.setFont('times', 'bold');
+      const titleFont = pickFont(title);
+      pdf.setFont(titleFont, (loaded.inter || loaded.tamil) ? 'extrabold' : 'bold');
       pdf.setFontSize(hasImg ? 20 : 32);
       pdf.setTextColor(0, 0, 0);
       const titleLines = pdf.splitTextToSize(title, hasImg ? 400 : WIDTH);
@@ -123,11 +194,11 @@ window.addEventListener('message', async (e) => {
       pdf.text(titleLines, LEFT, y);
       y += titleLines.length * (hasImg ? 24 : 36) + 8;
 
-      // Byline
-      pdf.setFont('helvetica', 'normal');
+      // Byline - Inter Normal
+      pdf.setFont(metaFont, 'normal');
       pdf.setFontSize(hasImg ? 7 : 11);
       pdf.setTextColor(102, 102, 102);
-      pdf.text(`By ${p.domain || 'ippomani.com'}   ${dateStr}`, LEFT, y);
+      pdf.text(`By ${siteName}   ${dateStr}`, LEFT, y);
       y += hasImg ? 22 : 30;
 
       // IMAGES - Direct original pixels, NOT html2canvas screenshot
@@ -175,8 +246,9 @@ window.addEventListener('message', async (e) => {
         y += 12;
       }
 
-      // Description - real PDF text, sharp at any zoom, not a screenshot
-      pdf.setFont('helvetica', 'normal');
+      // Description - Tamil ? Noto Sans Tamil : Inter - Real PDF text, sharp at any zoom
+      const descFont = pickFont(desc);
+      pdf.setFont(descFont, 'normal');
       pdf.setFontSize(hasImg ? 12 : 16);
       pdf.setTextColor(51, 51, 51);
       const descLines = pdf.splitTextToSize(desc, WIDTH);
@@ -184,21 +256,21 @@ window.addEventListener('message', async (e) => {
       y += descLines.length * (hasImg ? 19 : 26) + 20;
 
       // Meta
-      pdf.setFont('helvetica', 'bold');
+      pdf.setFont(metaFont, 'bold');
       pdf.setFontSize(11);
       pdf.setTextColor(0, 0, 0);
       pdf.text('CATEGORY : ', LEFT, y);
-      pdf.setFont('helvetica', 'normal');
+      pdf.setFont(pickFont(p.categoryname), 'normal');
       pdf.text(String(p.categoryname || 'others'), LEFT + 78, y);
       y += 20;
-      pdf.setFont('helvetica', 'bold');
+      pdf.setFont(metaFont, 'bold');
       pdf.text('ID : ', LEFT, y);
-      pdf.setFont('helvetica', 'normal');
+      pdf.setFont(metaFont, 'normal');
       pdf.text(String(p.id || ''), LEFT + 28, y);
       y += 20;
-      pdf.setFont('helvetica', 'bold');
+      pdf.setFont(metaFont, 'bold');
       pdf.text('LINK : ', LEFT, y);
-      pdf.setFont('helvetica', 'bold');
+      pdf.setFont(metaFont, 'bold');
       pdf.setTextColor(13, 71, 161);
       const linkLines = pdf.splitTextToSize(String(p.shareurl || ''), WIDTH - 42);
       pdf.text(linkLines, LEFT + 42, y);

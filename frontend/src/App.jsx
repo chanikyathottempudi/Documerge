@@ -1,4 +1,4 @@
-// ===== App.jsx - FULL CODE =====
+// App.jsx - FULL CODE
 // Dynamic Website Name: Brand comes from shareurl
 // ippochennai.com link -> ippochennai.com in poster
 // ippomani.com link -> ippomani.com in poster
@@ -10,7 +10,11 @@ import * as pdfjsLib from "pdfjs-dist";
 import { jsPDF } from "jspdf";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js`;
-const API_BASE = "http://localhost:5000";
+
+// Auto API Base - localhost in dev, same host in production
+const API_BASE = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+  ? "http://localhost:5000"
+  : `http://${window.location.hostname}:5000`;
 
 const getText = (v) => {
   if (typeof v === "string") return v;
@@ -150,9 +154,12 @@ export default function App() {
     const allPosts = [];
     for (let i = 0; i < lines.length; i++) {
       try {
-        const response = await fetch(`${API_BASE}/api/post/${encodeURIComponent(lines[i])}?t=${Date.now()}`);
+        // Use query param - works for both ID and full URL
+        const response = await fetch(`${API_BASE}/api/post?url=${encodeURIComponent(lines[i])}&t=${Date.now()}`);
+        if (!response.ok) { console.log("Failed", lines[i], response.status); continue; }
         const json = await response.json();
         const data = json.data;
+        if (!data) continue;
         let finalImages = [];
         if (data.images && data.images.length > 0) {
           let seen = new Set();
