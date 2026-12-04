@@ -1,8 +1,6 @@
 // App.jsx - FULL CODE
-// Dynamic Website Name: Brand comes from shareurl
-// ippochennai.com link -> ippochennai.com in poster
-// ippomani.com link -> ippomani.com in poster
-// Any other website link -> That website name in poster
+// Tab 1: Poster Generator - Existing code kept same
+// Tab 2: Create Magazine - Uses /magazine.html iframe, same as poster.html pattern
 // Install: npm install jspdf
 
 import { useState } from "react";
@@ -95,9 +93,16 @@ async function getQRDataUrl(text) {
 }
 
 export default function App() {
+  const [activeTab, setActiveTab] = useState('poster');
   const [input, setInput] = useState("");
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [magazineTitle, setMagazineTitle] = useState('');
+  const [creatorDetails, setCreatorDetails] = useState('');
+  const [urlsText, setUrlsText] = useState('');
+  const [highlightText, setHighlightText] = useState('');
+  const [magLoading, setMagLoading] = useState(false);
+  const [magMessage, setMagMessage] = useState('');
 
   const pdfToImage = async (pdfUrl) => {
     let buffer;
@@ -154,7 +159,6 @@ export default function App() {
     const allPosts = [];
     for (let i = 0; i < lines.length; i++) {
       try {
-        // Use query param - works for both ID and full URL
         const response = await fetch(`${API_BASE}/api/post?url=${encodeURIComponent(lines[i])}&t=${Date.now()}`);
         if (!response.ok) { console.log("Failed", lines[i], response.status); continue; }
         const json = await response.json();
@@ -212,14 +216,10 @@ export default function App() {
         if (i > 0) pdf.addPage("a4", "portrait");
         const LEFT = 50, WIDTH = 495;
         const hasImg = imgs.length > 0;
-
-        // Brand - Dynamic website name
         pdf.setFont("helvetica", "bold");
         pdf.setFontSize(16);
         pdf.setTextColor(43, 87, 151);
         pdf.text(siteName, LEFT, 36);
-
-        // QR Code
         if (p.shareurl) {
           const qr = await getQRDataUrl(p.shareurl);
           if (qr) {
@@ -230,13 +230,9 @@ export default function App() {
             pdf.text("SCAN FOR FULL REPORT", 460, 82);
           }
         }
-
-        // Divider Line
         pdf.setDrawColor(43, 87, 151);
         pdf.setLineWidth(1.5);
         pdf.line(LEFT, 92, 418, 92);
-
-        // Title
         pdf.setFont("times", "bold");
         pdf.setFontSize(hasImg ? 20 : 32);
         pdf.setTextColor(0, 0, 0);
@@ -244,15 +240,11 @@ export default function App() {
         let y = 120;
         pdf.text(titleLines, LEFT, y);
         y += titleLines.length * (hasImg ? 24 : 36) + 8;
-
-        // Byline - Dynamic website name
         pdf.setFont("helvetica", "normal");
         pdf.setFontSize(hasImg ? 7 : 11);
         pdf.setTextColor(102, 102, 102);
         pdf.text(`By ${siteName}   ${dateStr}`, LEFT, y);
         y += hasImg ? 22 : 30;
-
-        // Images - Original quality, cover crop, no stretch
         if (imgs.length === 1) {
           const img = await loadImage(imgs[0]);
           if (img) {
@@ -291,16 +283,12 @@ export default function App() {
         } else {
           y += 12;
         }
-
-        // Description
         pdf.setFont("helvetica", "normal");
         pdf.setFontSize(hasImg ? 12 : 16);
         pdf.setTextColor(51, 51, 51);
         const descLines = pdf.splitTextToSize(desc, WIDTH);
         pdf.text(descLines, LEFT, y, { lineHeightFactor: 1.6 });
         y += descLines.length * (hasImg ? 19 : 26) + 20;
-
-        // Meta Info
         pdf.setFont("helvetica", "bold");
         pdf.setFontSize(11);
         pdf.setTextColor(0, 0, 0);
@@ -327,6 +315,50 @@ export default function App() {
     setLoading(false);
   };
 
+  const handleMagazineDownload = async () => {
+    const parseUrls = (text) => text.split('\n').map(l => l.trim()).filter(Boolean);
+    const urls = parseUrls(urlsText);
+    const highlightUrls = parseUrls(highlightText);
+    if (!magazineTitle.trim()) return setMagMessage('Error: Enter Magazine Title');
+    if (urls.length < 3 || urls.length > 10) return setMagMessage('Error: Post IDs or URLs - Min 3 to Max 10 required');
+    if (highlightUrls.length !== 3) return setMagMessage('Error: Highlight 3 IDs or URLs required - Exactly 3');
+    setMagLoading(true);
+    setMagMessage('Fetching posts and generating PDF... Please wait');
+    try {
+      const fetchRes = await fetch(`${API_BASE}/api/magazine/fetch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urls, highlightUrls })
+      });
+      const fetchJson = await fetchRes.json();
+      if (!fetchJson.success) throw new Error(fetchJson.message);
+      fetch(`${API_BASE}/api/magazine/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ magazineTitle, urls, highlightUrls, creatorDetails, posts: fetchJson.posts, highlights: fetchJson.highlights })
+      }).catch(() => {});
+      const iframe = document.createElement('iframe');
+      iframe.src = '/magazine.html';
+      iframe.style.display = 'none';
+      document.body.appendChild(iframe);
+      const onMsg = (e) => {
+        if (e.data?.type === 'MAGAZINE_READY') {
+          iframe.contentWindow.postMessage({ type: 'GENERATE_MAGAZINE', magazineTitle, creatorDetails, posts: fetchJson.posts, highlights: fetchJson.highlights }, '*');
+        }
+        if (e.data?.type === 'MAGAZINE_DONE') {
+          window.removeEventListener('message', onMsg);
+          setTimeout(() => iframe.remove(), 1000);
+          setMagMessage('PDF Downloaded Successfully!');
+          setMagLoading(false);
+        }
+      };
+      window.addEventListener('message', onMsg);
+    } catch (err) {
+      setMagMessage('Error: ' + (err.message || 'Failed'));
+      setMagLoading(false);
+    }
+  };
+
   return (
     <div className="app-wrap">
       <style>{`
@@ -350,6 +382,19 @@ export default function App() {
         .preview-info a{word-break:break-all}
         .btn-download{width:100%;margin-top:20px;padding:16px;border:none;border-radius:10px;font-weight:800;font-size:15px;cursor:pointer;color:#fff}
         .btn-download:disabled{opacity:0.7}
+        .tabs{display:flex;gap:10px;max-width:800px;margin:0 auto 16px auto}
+        .tab-btn{flex:1;padding:14px;background:#DCE6F2;border:none;border-radius:8px;cursor:pointer;font-weight:700;font-size:14px;color:#1A2A44}
+        .tab-btn.active{background:#1A2A44;color:#fff}
+        .field{margin-bottom:16px}
+        .field label{font-weight:700;font-size:14px;display:block;margin-bottom:6px;color:#1A2A44}
+        .field label span{font-weight:400;color:#64748B;font-size:12px}
+        .input,.textarea{width:100%;padding:12px;border:1px solid #D5DDE8;border-radius:8px;font-family:inherit;font-size:14px;background:#fff;outline:none;color:#1A2A44}
+        .textarea{resize:vertical;line-height:1.6}
+        .btn-pdf{width:100%;padding:16px;background:#1A2A44;color:#fff;border:none;border-radius:10px;cursor:pointer;font-weight:800;font-size:16px}
+        .btn-pdf:disabled{opacity:0.6}
+        .message{text-align:center;margin-top:15px;font-weight:700}
+        .message.error{color:#DC2626}
+        .message.success{color:#16A34A}
         @media (max-width: 600px) {
           .app-wrap{padding:8px}
           .app-card{padding:14px;border-radius:10px}
@@ -367,48 +412,78 @@ export default function App() {
           .btn-download{padding:16px;font-size:16px;position:sticky;bottom:10px}
         }
       `}</style>
-      <div className="app-card">
-        <h2 className="app-title">Poster Generator Form</h2>
-        <label className="app-label">Paste URLs or Links</label>
-        <textarea value={input} onChange={(e) => setInput(e.target.value)} className="app-textarea" placeholder="Example URL or ID: https://www.ippochennai.com/feed-detail/6afc11dd397b53b5b408b95f5-nature" />
-        <div className="btn-row">
-          <button onClick={fetchAllPosts} disabled={loading} className="btn-fetch">{loading ? "Loading..." : "Fetch"}</button>
-          <button onClick={() => { setInput(""); setPosts([]); }} className="btn-clear">Clear</button>
-        </div>
-        {posts.length > 0 && (
-          <div style={{ marginTop: "20px" }}>
-            <h3>Preview - Form Data and Image</h3>
-            <div className="preview-grid">
-              {posts.map((post, index) => {
-                const imgs = (post.images || []).filter(hasValidImage);
-                return (
-                  <div key={index} className="preview-card">
-                    {imgs.length === 0 ? (
-                      <div className="no-image-box">No Image</div>
-                    ) : (
-                      <div className={imgs.length >= 2 ? "preview-images two" : "preview-images"}>
-                        {imgs.map((src, ii) => (<img key={ii} src={src} alt={`poster-${ii}`} className="preview-img" />))}
-                      </div>
-                    )}
-                    <div className="preview-info">
-                      <div><strong>Title:</strong> {post.title}</div>
-                      <div style={{ marginTop: "5px" }}><strong>Category:</strong> {post.categoryname}</div>
-                      <div style={{ marginTop: "5px" }}><strong>ID:</strong> {post.id}</div>
-                      <div style={{ marginTop: "5px" }}><strong>Images:</strong> {imgs.length} images</div>
-                      <div style={{ marginTop: "5px" }}><strong>Domain:</strong> {post.domain}</div>
-                      <div style={{ marginTop: "5px" }}><strong>Link:</strong> <a href={post.shareurl} target="_blank" rel="noreferrer">{post.shareurl}</a></div>
-                      <div style={{ marginTop: "5px" }}><strong>Description:</strong> {getText(post.description).slice(0, 120)}...</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        <button onClick={downloadAsPdf} disabled={posts.length === 0 || loading} className="btn-download" style={{ background: posts.length > 0 ? "#16a34a" : "#9ca3af" }}>
-          {loading ? "Generating..." : "Download Poster as PDF"}
-        </button>
+      <div className="tabs">
+        <button onClick={() => setActiveTab('poster')} className={`tab-btn ${activeTab === 'poster' ? 'active' : ''}`}>Poster Generator</button>
+        <button onClick={() => setActiveTab('magazine')} className={`tab-btn ${activeTab === 'magazine' ? 'active' : ''}`}>Create Magazine</button>
       </div>
+      {activeTab === 'poster' ? (
+        <div className="app-card">
+          <h2 className="app-title">Poster Generator Form</h2>
+          <label className="app-label">Paste URLs or Links</label>
+          <textarea value={input} onChange={(e) => setInput(e.target.value)} className="app-textarea" placeholder="Example URL or ID: https://www.ippochennai.com/feed-detail/6afc11dd397b53b5b408b95f5-nature" />
+          <div className="btn-row">
+            <button onClick={fetchAllPosts} disabled={loading} className="btn-fetch">{loading ? "Loading..." : "Fetch"}</button>
+            <button onClick={() => { setInput(""); setPosts([]); }} className="btn-clear">Clear</button>
+          </div>
+          {posts.length > 0 && (
+            <div style={{ marginTop: "20px" }}>
+              <h3>Preview - Form Data and Image</h3>
+              <div className="preview-grid">
+                {posts.map((post, index) => {
+                  const imgs = (post.images || []).filter(hasValidImage);
+                  return (
+                    <div key={index} className="preview-card">
+                      {imgs.length === 0 ? (
+                        <div className="no-image-box">No Image</div>
+                      ) : (
+                        <div className={imgs.length >= 2 ? "preview-images two" : "preview-images"}>
+                          {imgs.map((src, ii) => (<img key={ii} src={src} alt={`poster-${ii}`} className="preview-img" />))}
+                        </div>
+                      )}
+                      <div className="preview-info">
+                        <div><strong>Title:</strong> {post.title}</div>
+                        <div style={{ marginTop: "5px" }}><strong>Category:</strong> {post.categoryname}</div>
+                        <div style={{ marginTop: "5px" }}><strong>ID:</strong> {post.id}</div>
+                        <div style={{ marginTop: "5px" }}><strong>Images:</strong> {imgs.length} images</div>
+                        <div style={{ marginTop: "5px" }}><strong>Domain:</strong> {post.domain}</div>
+                        <div style={{ marginTop: "5px" }}><strong>Link:</strong> <a href={post.shareurl} target="_blank" rel="noreferrer">{post.shareurl}</a></div>
+                        <div style={{ marginTop: "5px" }}><strong>Description:</strong> {getText(post.description).slice(0, 120)}...</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          <button onClick={downloadAsPdf} disabled={posts.length === 0 || loading} className="btn-download" style={{ background: posts.length > 0 ? "#16a34a" : "#9ca3af" }}>
+            {loading ? "Generating..." : "Download Poster as PDF"}
+          </button>
+        </div>
+      ) : (
+        <div className="app-card">
+          <h2 className="app-title">Create Magazine</h2>
+          <div className="field" style={{ marginTop: 15 }}>
+            <label>Magazine Title</label>
+            <input className="input" value={magazineTitle} onChange={(e) => setMagazineTitle(e.target.value)} placeholder="Ex: Morning Magazine - 4 Dec" />
+          </div>
+          <div className="field">
+            <label>Creator Name <span>- Will Show On Last Page</span></label>
+            <input className="input" value={creatorDetails} onChange={(e) => setCreatorDetails(e.target.value)} placeholder="Ex: Chanikya - Editor, ippoStory" />
+          </div>
+          <div className="field">
+            <label>Post IDs or URLs <span>(Min 3 to Max 10)</span></label>
+            <textarea className="textarea" value={urlsText} onChange={(e) => setUrlsText(e.target.value)} rows={5} placeholder="Paste Post ID or URL, one per line..." />
+          </div>
+          <div className="field">
+            <label>Highlight 3 IDs or URLs <span>- Only For Cover Page</span></label>
+            <textarea className="textarea" value={highlightText} onChange={(e) => setHighlightText(e.target.value)} rows={3} placeholder="Paste Highlight Post ID or URL, exactly 3, one per line..." />
+          </div>
+          <button onClick={handleMagazineDownload} disabled={magLoading} className="btn-pdf">
+            {magLoading ? 'Generating PDF... Please Wait...' : 'Download as PDF'}
+          </button>
+          {magMessage && <p className={`message ${magMessage.includes('Error') ? 'error' : 'success'}`}>{magMessage}</p>}
+        </div>
+      )}
     </div>
   );
 }

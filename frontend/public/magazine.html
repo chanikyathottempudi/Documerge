@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Magazine Template</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode/1.5.3/qrcode.min.js"></script>
+</head>
+<body>
+<div id="magazineArea"></div>
+<script>
+let isGenerating = false;
+window.parent.postMessage({ type: 'MAGAZINE_READY' }, '*');
+window.addEventListener('load', () => { window.parent.postMessage({ type: 'MAGAZINE_READY' }, '*'); });
+
+function getSiteName(shareurl, fallback){
+  const raw = String(shareurl || fallback || "").trim();
+  if (!raw) return "ippomani.com";
+  try {
+    const host = new URL(raw.startsWith("http") ? raw : "https://" + raw).hostname.toLowerCase();
+    return host.replace(/^www\./, "");
+  } catch {
+    const cleaned = raw.replace(/^https?:\/\//i, "").replace(/^www\./i, "");
+    return cleaned.split("/")[0].split("?")[0].split(":")[0] || "ippomani.com";
+  }
+}
+function hasTamil(text){ return /[\u0B80-\u0BFF]/.test(String(text || "")); }
+function loadImage(src){
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+    setTimeout(() => resolve(img.complete && img.naturalWidth > 0 ? img : null), 8000);
+  });
+}
+function coverCrop(img, targetW, targetH){
+  const srcRatio = img.naturalWidth / img.naturalHeight;
+  const targetRatio = targetW / targetH;
+  let sw, sh, sx, sy;
+  if (srcRatio > targetRatio) { sh = img.naturalHeight; sw = sh * targetRatio; sx = (img.naturalWidth - sw) / 2; sy = 0; }
+  else { sw = img.naturalWidth; sh = sw / targetRatio; sx = 0; sy = (img.naturalHeight - sh) / 2; }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(img.naturalWidth, 1200);
+  canvas.height = Math.round(canvas.width / targetRatio);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+async function makeQR(text){
+  try { return await QRCode.toDataURL(text, { width: 200, margin: 1 }); } catch { return null; }
+}
+async function fetchFontBase64(url){
+  const res = await fetch(url);
+  const buf = await res.arrayBuffer();
+  let binary = "";
+  const bytes = new Uint8Array(buf);
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+async function loadFonts(pdf){
+  let inter = false, tamil = false;
+  try {
+    const regular = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-400-normal.ttf");
+    const bold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-700-normal.ttf");
+    const extraBold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-800-normal.ttf");
+    pdf.addFileToVFS("Inter-Regular.ttf", regular);
+    pdf.addFileToVFS("Inter-Bold.ttf", bold);
+    pdf.addFileToVFS("Inter-ExtraBold.ttf", extraBold);
+    pdf.addFont("Inter-Regular.ttf", "Inter", "normal");
+    pdf.addFont("Inter-Bold.ttf", "Inter", "bold");
+    pdf.addFont("Inter-ExtraBold.ttf", "Inter", "extrabold");
+    inter = true;
+  } catch {}
+  try {
+    const tamilRegular = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-tamil@latest/tamil-400-normal.ttf");
+    const tamilBold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-tamil@latest/tamil-700-normal.ttf");
+    const tamilExtraBold = await fetchFontBase64("https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-tamil@latest/tamil-800-normal.ttf");
+    pdf.addFileToVFS("NotoTamil-Regular.ttf", tamilRegular);
+    pdf.addFileToVFS("NotoTamil-Bold.ttf", tamilBold);
+    pdf.addFileToVFS("NotoTamil-ExtraBold.ttf", tamilExtraBold);
+    pdf.addFont("NotoTamil-Regular.ttf", "NotoTamil", "normal");
+    pdf.addFont("NotoTamil-Bold.ttf", "NotoTamil", "bold");
+    pdf.addFont("NotoTamil-ExtraBold.ttf", "NotoTamil", "extrabold");
+    tamil = true;
+  } catch {}
+  return { inter, tamil };
+}
+
+window.addEventListener('message', async (e) => {
+  if (e.data?.type !== 'GENERATE_MAGAZINE') return;
+  if (isGenerating) return;
+  isGenerating = true;
+  try {
+    const { magazineTitle, creatorDetails, posts, highlights } = e.data;
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait', compress: true });
+    const loaded = await loadFonts(pdf);
+    const pickFont = (text) => {
+      if (hasTamil(text) && loaded.tamil) return "NotoTamil";
+      if (loaded.inter) return "Inter";
+      return "helvetica";
+    };
+    const metaFont = loaded.inter ? "Inter" : "helvetica";
+    const LEFT = 50, RIGHT = 545, WIDTH = 495;
+    const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+    const siteName = getSiteName(posts[0]?.shareurl || '');
+    const totalPages = 1 + posts.length + 1;
+
+    // ===== COVER PAGE - MAGAZINE DESIGN =====
+    // Top Bar
+    pdf.setFillColor(26, 42, 68);
+    pdf.rect(0, 0, 595, 62, 'F');
+    pdf.setFont(metaFont, 'bold'); pdf.setFontSize(11); pdf.setTextColor(255,255,255);
+    pdf.text(siteName, LEFT, 38);
+    pdf.setFont(metaFont, 'normal'); pdf.setFontSize(9);
+    pdf.text(dateStr, 445, 38, { align: 'left' });
+    // Thin accent line under top bar
+    pdf.setFillColor(255, 180, 0);
+    pdf.rect(0, 62, 595, 4, 'F');
+
+    // Magazine Title Block - Left Top
+    pdf.setFont(pickFont(magazineTitle), 'extrabold'); pdf.setFontSize(34); pdf.setTextColor(26,42,68);
+    const titleLines = pdf.splitTextToSize(String(magazineTitle || 'Magazine'), 235);
+    pdf.text(titleLines, LEFT, 115);
+    pdf.setFont(metaFont, 'normal'); pdf.setFontSize(10); pdf.setTextColor(100,116,139);
+    pdf.text('Top Stories Of The Day', LEFT, 115 + titleLines.length * 38 + 8);
+    // Vertical divider next to title
+    pdf.setDrawColor(220,220,220); pdf.setLineWidth(1);
+    pdf.line(300, 100, 300, 220);
+
+    // Helper: Draw one highlight card - Image + Badge + Title
+    async function drawHighlight(h, x, y, w, imgH, label, titleSize) {
+      if (!h) return;
+      // Badge
+      pdf.setFillColor(255, 180, 0);
+      pdf.rect(x, y, 78, 18, 'F');
+      pdf.setFont(metaFont, 'bold'); pdf.setFontSize(7); pdf.setTextColor(26,42,68);
+      pdf.text(label, x + 6, y + 12);
+      // Image
+      const img = await loadImage(h.image || h.images?.[0]);
+      if (img) {
+        const c = coverCrop(img, w, imgH);
+        pdf.addImage(c.toDataURL('image/jpeg', 1.0), 'JPEG', x, y + 22, w, imgH);
+      } else {
+        pdf.setFillColor(230,230,230);
+        pdf.rect(x, y + 22, w, imgH, 'F');
+      }
+      // Category
+      pdf.setFont(metaFont, 'bold'); pdf.setFontSize(7); pdf.setTextColor(200,30,30);
+      pdf.text(String(h.categoryname || '').toUpperCase(), x, y + 22 + imgH + 14);
+      // Title
+      pdf.setFont(pickFont(h.title), 'extrabold'); pdf.setFontSize(titleSize); pdf.setTextColor(0,0,0);
+      const tLines = pdf.splitTextToSize(String(h.title || ''), w);
+      pdf.text(tLines.slice(0, 3), x, y + 22 + imgH + 30);
+    }
+
+    // Highlight 1 - Top Right
+    await drawHighlight(highlights[0], 310, 100, 235, 130, 'HIGHLIGHT 1', 12);
+
+    // Highlight 2 - Middle Left
+    await drawHighlight(highlights[1], 50, 350, 235, 130, 'HIGHLIGHT 2', 12);
+
+    // Middle Right Text Block - To fill gap next to Highlight 2
+    pdf.setFont(metaFont, 'bold'); pdf.setFontSize(9); pdf.setTextColor(26,42,68);
+    pdf.text('INSIDE THIS ISSUE', 310, 370);
+    pdf.setDrawColor(255,180,0); pdf.setLineWidth(2); pdf.line(310, 380, 360, 380);
+    pdf.setFont(metaFont, 'normal'); pdf.setFontSize(10); pdf.setTextColor(80,80,80);
+    const insideLines = pdf.splitTextToSize('Top stories, city updates, culture and more - curated for you in this edition.', 235);
+    pdf.text(insideLines, 310, 395, { lineHeightFactor: 1.5 });
+    pdf.setFont(metaFont, 'bold'); pdf.setFontSize(9); pdf.setTextColor(26,42,68);
+    pdf.text(String(posts.length) + ' STORIES  |  ' + dateStr, 310, 470);
+
+    // Highlight 3 - Bottom Right
+    await drawHighlight(highlights[2], 310, 550, 235, 130, 'HIGHLIGHT 3', 12);
+
+    // Bottom Left Quote Block - To fill gap next to Highlight 3
+    pdf.setFillColor(26, 42, 68);
+    pdf.rect(50, 550, 235, 152, 'F');
+    pdf.setFont(pickFont(magazineTitle), 'extrabold'); pdf.setFontSize(16); pdf.setTextColor(255,255,255);
+    const qLines = pdf.splitTextToSize(String(magazineTitle || 'Magazine'), 195);
+    pdf.text(qLines.slice(0, 3), 70, 590);
+    pdf.setFont(metaFont, 'normal'); pdf.setFontSize(9); pdf.setTextColor(200,210,225);
+    pdf.text('Read full reports inside.', 70, 660);
+    pdf.setFont(metaFont, 'bold'); pdf.setFontSize(8); pdf.setTextColor(255,180,0);
+    pdf.text('SCAN QR ON INSIDE PAGES ->', 70, 685);
+
+    // Cover Page Number - [1/Total] - Bottom Right
+    pdf.setFont(metaFont, 'normal'); pdf.setFontSize(8); pdf.setTextColor(136,136,136);
+    pdf.text('[1/' + totalPages + ']', 505, 820);
+
+    // ===== INSIDE PAGES - Same design as Poster =====
+    for (let i = 0; i < posts.length; i++) {
+      const p = posts[i];
+      const imgs = (p.images || []).filter(s => s && s.length > 10);
+      const title = String(p.title || "");
+      const desc = String(p.description || "").replace(/<[^>]*>/g, "");
+      const site = getSiteName(p.shareurl, p.siteName);
+      pdf.addPage('a4', 'portrait');
+      pdf.setFont(metaFont, 'bold'); pdf.setFontSize(16); pdf.setTextColor(43,87,151);
+      pdf.text(site, LEFT, 36);
+      if (p.shareurl) {
+        const qr = await makeQR(p.shareurl);
+        if (qr) {
+          pdf.addImage(qr, 'PNG', 460, 10, 65, 65);
+          pdf.setFont(metaFont, 'normal'); pdf.setFontSize(5); pdf.setTextColor(85,85,85);
+          pdf.text('SCAN FOR FULL REPORT', 460, 82);
+        }
+      }
+      pdf.setDrawColor(43,87,151); pdf.setLineWidth(1.5); pdf.line(LEFT, 92, 418, 92);
+      const hasImg = imgs.length > 0;
+      pdf.setFont(pickFont(title), 'extrabold'); pdf.setFontSize(hasImg ? 20 : 32); pdf.setTextColor(0,0,0);
+      const titleLines2 = pdf.splitTextToSize(title, hasImg ? 400 : WIDTH);
+      let y = 120;
+      pdf.text(titleLines2, LEFT, y);
+      y += titleLines2.length * (hasImg ? 24 : 36) + 8;
+      pdf.setFont(metaFont, 'normal'); pdf.setFontSize(hasImg ? 7 : 11); pdf.setTextColor(102,102,102);
+      pdf.text(`By ${site}   ${dateStr}`, LEFT, y);
+      y += hasImg ? 22 : 30;
+      if (imgs.length === 1) {
+        const img = await loadImage(imgs[0]);
+        if (img) { const c = coverCrop(img, 495, 320); pdf.addImage(c.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT, y, WIDTH, 320); y += 335; }
+      } else if (imgs.length >= 2) {
+        const boxW = 244, boxH = 190, gap = 7;
+        const img1 = await loadImage(imgs[0]); const img2 = await loadImage(imgs[1]);
+        if (img1) { const c1 = coverCrop(img1, boxW, boxH); pdf.addImage(c1.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT, y, boxW, boxH); }
+        if (img2) { const c2 = coverCrop(img2, boxW, boxH); pdf.addImage(c2.toDataURL('image/jpeg', 1.0), 'JPEG', LEFT + boxW + gap, y, boxW, boxH); }
+        y += boxH + 15;
+      } else { y += 12; }
+      pdf.setFont(pickFont(desc), 'normal'); pdf.setFontSize(hasImg ? 12 : 16); pdf.setTextColor(51,51,51);
+      const descLines = pdf.splitTextToSize(desc, WIDTH);
+      pdf.text(descLines, LEFT, y, { lineHeightFactor: 1.6 });
+      y += descLines.length * (hasImg ? 19 : 26) + 20;
+      pdf.setFont(metaFont, 'bold'); pdf.setFontSize(11); pdf.setTextColor(0,0,0);
+      pdf.text('CATEGORY : ', LEFT, y);
+      pdf.setFont(pickFont(p.categoryname), 'normal'); pdf.text(String(p.categoryname || 'others'), LEFT + 78, y); y += 20;
+      pdf.setFont(metaFont, 'bold'); pdf.text('ID : ', LEFT, y);
+      pdf.setFont(metaFont, 'normal'); pdf.text(String(p.id || ''), LEFT + 28, y); y += 20;
+      pdf.setFont(metaFont, 'bold'); pdf.text('LINK : ', LEFT, y);
+      pdf.setFont(metaFont, 'bold'); pdf.setTextColor(13,71,161);
+      pdf.text(pdf.splitTextToSize(String(p.shareurl || ''), WIDTH - 42), LEFT + 42, y);
+      pdf.setFont(metaFont, 'normal'); pdf.setFontSize(8); pdf.setTextColor(136,136,136);
+      pdf.text('[' + (i + 2) + '/' + totalPages + ']', 505, 820);
+    }
+
+    // ===== LAST PAGE - Creator =====
+    pdf.addPage('a4', 'portrait');
+    pdf.setFont(metaFont, 'bold'); pdf.setFontSize(22); pdf.setTextColor(26,42,68);
+    pdf.text('Thank You For Reading', LEFT, 300, { align: 'left', maxWidth: WIDTH });
+    if (creatorDetails) {
+      pdf.setFont(pickFont(creatorDetails), 'normal'); pdf.setFontSize(14); pdf.setTextColor(51,51,51);
+      pdf.text(String(creatorDetails), LEFT, 350, { maxWidth: WIDTH });
+    }
+    pdf.setFont(metaFont, 'normal'); pdf.setFontSize(11); pdf.setTextColor(100,116,139);
+    pdf.text(String(magazineTitle || ''), LEFT, 400, { maxWidth: WIDTH });
+    pdf.setFont(metaFont, 'normal'); pdf.setFontSize(8); pdf.setTextColor(136,136,136);
+    pdf.text('[' + totalPages + '/' + totalPages + ']', 505, 820);
+
+    pdf.save((magazineTitle || 'magazine') + '.pdf');
+    window.parent.postMessage({ type: 'MAGAZINE_DONE' }, '*');
+  } catch (err) {
+    window.parent.postMessage({ type: 'MAGAZINE_DONE' }, '*');
+  } finally { isGenerating = false; }
+});
+</script>
+</body>
+</html>

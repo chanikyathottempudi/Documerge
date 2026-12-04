@@ -18,6 +18,10 @@ const storageConn = mongoose.createConnection(process.env.STORAGE_MONGO_URI);
 storageConn.on('connected', () => console.log("STORAGE DB OK"));
 storageConn.on('error', (e) => console.log("STORAGE DB Error:", e.message));
 
+// Magazine needs these names - same DBs, just new names
+app.set('sourceDB', sourceConn);
+app.set('storageDB', storageConn);
+
 const Post = sourceConn.model('Post', new mongoose.Schema({}, { collection: 'posts', strict: false }));
 
 function extractId(s) {
@@ -122,5 +126,9 @@ app.get('/api/post/*', async (req, res) => {
 app.get('/api/post/:id', async (req, res) => {
   return handlePost(req.params.id, res);
 });
+
+// Magazine Routes - Does not disturb Poster
+const magazineRoutes = require('./routes/magazine');
+app.use('/api', magazineRoutes);
 
 app.listen(PORT, () => console.log(`Backend READY on port ${PORT}`));
